@@ -765,7 +765,7 @@ function salesRunner() {
       <main role="log" aria-live="polite"></main><nav><button>Total sales</button><button>Sales MTD</button><button>Top 5 toko</button><button>Di bawah 90%</button><button>Prioritas toko</button></nav>
       <form><input maxlength="160" autocomplete="off" placeholder="Tanya atau ketik kode toko" aria-label="Pertanyaan penjualan"><button>Kirim</button></form></dialog>`;
       document.body.appendChild(host);
-      const find=s=>root.querySelector(s),box=find('dialog'),log=find('main'),input=find('input');
+      const find=s=>root.querySelector(s),box=find('dialog'),log=find('main'),input=find('form input');
       let data,scope;
       function say(text,mine){
         const el=document.createElement('p');el.textContent=text;if(mine)el.className='me';
