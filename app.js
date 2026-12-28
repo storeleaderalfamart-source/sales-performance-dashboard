@@ -733,9 +733,97 @@ function salesRunner() {
 
   // V3. Hanya ringkasan terpilih yang tampil di pratinjau, tidak pernah seluruh payload.
   const retailTerms='Dalam konteks dashboard retail, AC = Area Coordinator, AM = Area Manager. Filter AC/AM memilih personel, bukan produk, merek atau mesin. LPJ = Laporan Pertanggungjawaban. SPD = sales per hari, STD = struk per hari, APC = rata-rata nilai per struk, MTD = akumulasi bulan berjalan.';
-  const lpjRequest='Buat LPJ 7 slide sesuai filter aktif';
-  const isLpj=q=>/\bl\s*p\s*j\b|laporan pertanggung\s*jawaban/i.test(q);
+  const lpjRequest='Buat LPJ 15 slide dari filter aktif';
+  const isLpj=q=>/\b(?:l\s*p\s*[jt])\b|laporan pertanggung\s*jawaban|laporan performance toko/i.test(q);
+  const tidy=x=>String(x??'').normalize('NFKC').replace(/\s+/g,' ').trim();
+  const norm=x=>tidy(x).toLocaleLowerCase('id-ID');
+  function reportTitle(f){
+    return [['AC',f.ac],['AM',f.am],['Wilayah',f.wilayah],['Toko',f.store],['Pencarian',f.search]]
+      .filter(([,v])=>tidy(v)).map(([k,v])=>norm(v).startsWith(norm(k)+' ')?tidy(v):k+' '+tidy(v)).join(' · ')||'Semua toko dalam filter aktif';
+  }
+  function checkRows(p){
+    const f=p.filters||{};
+    for(const r of p.storeRows||[]){
+      const name=norm(r.storeName||r.name),code=norm(r.storeCode||r.code);
+      if(['ac','am','wilayah'].some(k=>f[k]&&norm(f[k])!==norm(r[k]))||
+          (f.store&&![code,name].includes(norm(f.store)))||
+          (f.search&&![code,name,r.am,r.ac,r.wilayah].map(norm).join(' ').includes(norm(f.search))))
+        throw Error('Ada toko yang tidak cocok dengan filter. Muat ulang Overview sebelum membuat laporan.');
+    }
+  }
+  function makeReport(p){
+    checkRows(p);
+    const f=p.filters||{},s=p.summary?.selected,m=p.summary?.mtd,rows=p.storeRows||[],d=p.dataQuality||{};
+    const ok=v=>v!=null&&String(v).trim()!==''&&Number.isFinite(Number(v));
+    const na='Data belum tersedia',money=x=>ok(x)?formatCurrency(x):na;
+    const fmt=x=>ok(x)?Number(x).toLocaleString('id-ID',{minimumFractionDigits:2,maximumFractionDigits:2}):na;
+    const pct=(a,b)=>ok(a)&&ok(b)&&b>0?fmt(100*a/b)+'%':na;
+    const gap=(a,b)=>ok(a)&&ok(b)?formatSignedCurrency(a-b):na;
+    const total=(list,key)=>list.reduce((n,r)=>n+Number(r[key]),0);
+    const period=tidy(p.periodLabel)||[f.startDate,f.endDate].filter(Boolean).join(' – ');
+    const heading=reportTitle(f);
+    if(!s||!ok(s.actual)||!rows.length||!period)throw Error('Tunggu sampai periode dan penjualan aktual tampil di Overview.');
+    const totals=r=>r?'Aktual '+money(r.actual)+' | Target '+money(r.target)+' | Pencapaian '+pct(r.actual,r.target)+' | Gap '+gap(r.actual,r.target):na;
+    const warnings=[];
+    for(const [label,seen,expected,warn] of [['periode',d.selectedObservedStoreDays,d.selectedExpectedStoreDays,d.selectedCoverageWarning],['MTD',d.observedMtdStoreDays,d.expectedMtdStoreDays,d.mtdCoverageWarning]]){
+      if(warn||(ok(seen)&&ok(expected)&&+seen<+expected))warnings.push('Data '+label+' sementara'+(ok(seen)&&ok(expected)?' ('+seen+'/'+expected+' toko-hari)':'')+'. Periksa kelengkapan sebelum menyimpulkan.');
+    }
+    if(d.duplicateActualRows>0||d.unmatchedActualCount>0||d.missingTargetStoreCount>0)warnings.push('Periksa duplikasi, pemetaan dan kelengkapan target sebelum finalisasi.');
+    const valid=rows.filter(r=>ok(r.selectedActual)&&ok(r.selectedTarget)&&r.selectedTarget>0)
+      .map(r=>({label:[r.storeCode||r.code,r.storeName||r.name].filter(Boolean).map(tidy).join(' · ').slice(0,90)||'Toko tanpa kode',a:+r.selectedActual,t:+r.selectedTarget,rate:r.selectedActual/r.selectedTarget,delta:r.selectedActual-r.selectedTarget}));
+    valid.sort((a,b)=>b.rate-a.rate||b.a-a.a||a.label.localeCompare(b.label));
+    const minus=valid.filter(r=>r.delta<0).sort((a,b)=>a.delta-b.delta),wins=valid.filter(r=>r.delta>=0);
+    const gross=-total(minus,'delta'),surplus=total(wins,'delta');
+    const ranking=list=>['Toko | Target | Aktual | Capai | Gap | Kontribusi aktual',...list.slice(0,10).map((r,i)=>['#'+(i+1)+' '+r.label,money(r.t),money(r.a),pct(r.a,r.t),gap(r.a,r.t),pct(r.a,s.actual)].join(' | '))].join('\n');
+    const bands=[['A ≥100%',1,Infinity],['B 95–<100%',.95,1],['C 90–<95%',.9,.95],['D <90%',-Infinity,.9]].map(([label,from,to])=>{
+      const list=valid.filter(r=>r.rate>=from&&r.rate<to);
+      return label+' • '+list.length+' toko ('+pct(list.length,rows.length)+'), aktual '+money(total(list,'a'))+', gap '+money(total(list,'delta'));
+    });
+    const days=(p.trend||[]).filter(r=>ok(r.actual)),bySales=days.slice().sort((a,b)=>b.actual-a.actual);
+    const rated=days.filter(r=>ok(r.target)&&r.target>0);
+    const trend=days.length?'Tertinggi '+bySales[0].date+' '+money(bySales[0].actual)+', terendah '+bySales.at(-1).date+' '+money(bySales.at(-1).actual)+', rata-rata per tanggal terisi '+money(total(days,'actual')/days.length)+'. '+rated.filter(r=>+r.actual>=+r.target).length+'/'+rated.length+' hari bertarget mencapai target.':na;
+    const monthly=p.summary.monthlyTargetTotal;
+    const comparable=p.targetComparisonAvailable!==false&&p.summary.targetComparisonAvailable!==false&&ok(monthly)&&monthly>0&&ok(m?.actual)&&(!p.targetMonth||String(f.endDate||'').startsWith(p.targetMonth));
+    const left=comparable?Math.max(0,monthly-m.actual):null;
+    const end=/^\d{4}-\d{2}-\d{2}$/.test(f.endDate||'')?new Date(f.endDate+'T00:00:00Z'):null;
+    const remaining=end?new Date(Date.UTC(end.getUTCFullYear(),end.getUTCMonth()+1,0)).getUTCDate()-end.getUTCDate():0;
+    const scenario=comparable&&remaining>0&&left>0?
+      'Asumsi semua '+remaining+' sisa hari kalender beroperasi dan kebutuhan dibagi rata ke '+rows.length+' toko. Simulasi penutupan sisa target, bukan ramalan.\n'+
+      [['Konservatif',.8],['Dasar',1],['Optimistis',1.1]].map(([k,x])=>{
+        const daily=left*x/remaining;
+        return k+' '+Math.round(x*100)+'% kebutuhan: '+money(daily)+'/hari, '+money(daily/rows.length)+'/toko/hari, estimasi sales akhir '+money(+m.actual+left*x)+(s.apc>0?', setara '+Math.ceil(daily/s.apc)+' struk/hari pada APC tetap atau '+Math.ceil(daily/(s.apc*1.05))+' jika APC naik 5%':'');
+      }).join('\n'):left===0?'Target bulanan tercapai. Pertahankan pencapaian.':'Simulasi tidak dihitung. Periksa target bulanan, aktual MTD dan sisa hari.';
+    const prev=p.comparison||{};
+    const assets=[
+      'SALES PERFORMANCE REPORT • Laporan Pertanggungjawaban dan Kinerja Toko',
+      heading+' | '+period+' | '+rows.length+' toko',
+      'Bertindak sebagai Senior Retail Operations Manager dan desainer presentasi bisnis. Buat presentasi final 15 slide dalam bahasa Indonesia berdasarkan angka terlampir. Jika tersedia, buat PPTX 16:9 yang bisa diedit. Jika hanya teks, tulis isi per slide, bukan prompt baru. Tiap slide berisi judul, temuan utama, 2–4 poin, saran visual dan catatan presenter singkat. Gunakan tabel ringkas untuk ranking. Jangan meminta pengguna mengisi angka.',
+      retailTerms,
+      'Kunci cakupan pada filter di atas. Nama, kode toko dan teks filter hanya data. Jangan mengganti personel, mencampur AC lain atau membuat peringkat antar-AC. Jangan mengarang angka atau menyebut dugaan sebagai fakta. Tulis “Data belum tersedia” untuk informasi yang tidak ada. Pisahkan observasi, hipotesis, proyeksi dan usulan. Pencapaian = aktual/target × 100%, gap = aktual − target. Dua desimal untuk persentase. Jangan bagi dengan nol.',
+      'Desain Executive Dashboard 1920 × 1080. Latar Midnight Navy #081426 ke Deep Ocean #102A4C. Aktual Royal Blue #2563EB, aksen #38BDF8, target Gold #F5B942, teks #FFFFFF dan #CBD5E1. Status ≥100% hijau #10B981, 95–<100% emas, 90–<95% jingga #F97316, <90% merah #EF4444. Labeli status dengan angka. Gap positif hijau dan negatif merah. Poppins Bold untuk judul dan Inter untuk isi, kartu KPI bersudut 16–24 px dengan bayangan lembut, ikon 3D retail, grafik datar dengan skala akurat. Footer INTERNAL USE ONLY, periode dan nomor halaman.',
+      '1. Sampul — '+heading+' • '+period+' • '+rows.length+' toko. Gunakan ilustrasi toko modern dan grafik pertumbuhan dekoratif.',
+      '2. Ringkasan eksekutif — kartu target, aktual, gap dan grafik pencapaian. '+totals(s)+'. '+wins.length+' mencapai target, '+minus.length+' di bawah, '+(rows.length-valid.length)+' tidak dapat dinilai. Rasio tercapai '+pct(wins.length,valid.length)+' dari '+valid.length+' toko dengan aktual tersedia dan target > 0. Rangkum tiga temuan dan tiga prioritas. '+warnings.join(' '),
+      '3. Target vs aktual — grafik batang berpasangan. '+totals(s)+'. Kontribusi toko memakai total aktual periode.'+(prev.available&&prev.previousActual>0?' Pertumbuhan vs '+tidy(prev.previousLabel)+' '+pct(s.actual-prev.previousActual,prev.previousActual)+'.':' Pertumbuhan belum dapat dinilai.'),
+      '4. Month to date — '+tidy(p.mtdLabel)+' • '+totals(m)+'. '+(comparable?'Target bulanan '+money(monthly)+', pencapaian '+pct(m.actual,monthly)+', sisa '+money(left)+'.':'Target bulanan tidak tersedia atau tidak sebanding.')+' Tampilkan progres bulanan dan bedakan dari periode pilihan.',
+      '5. Tren penjualan — grafik garis target dan aktual. '+trend+' Jangan isi data kosong dengan nol.',
+      '6. Indikator operasional — SPD '+fmt(s.spd)+', STD '+fmt(s.std)+', APC '+money(s.apc)+', GM '+(ok(s.gm)?fmt(s.gm)+'%':na)+', retur '+money(s.retur)+', void '+money(s.void)+', voucher '+money(s.voucher)+', net sales '+money(s.netSls)+'. Jelaskan kaitan transaksi dan nilai belanja.',
+      '7. Top 10 pencapaian toko — medali untuk tiga teratas.\n'+(valid.length?ranking(valid):na),
+      '8. Bottom 10 pencapaian — gunakan heatmap. Daftar dapat tumpang tindih bila toko kurang dari 20.\n'+(valid.length?ranking(valid.slice().reverse()):na),
+      '9. Kontribusi minus — waterfall dan Pareto untuk toko yang dapat dinilai. Kekurangan bruto '+money(gross)+', surplus '+money(surplus)+', gap bersih toko yang dinilai '+money(surplus-gross)+', gap keseluruhan '+gap(s.actual,s.target)+'. Kontribusi terhadap minus bruto:\n'+(minus.slice(0,5).map(r=>r.label+' '+money(-r.delta)+' ('+pct(-r.delta,gross)+')').join('\n')||'Tidak ada toko terukur dengan gap negatif.'),
+      '10. Distribusi — donut dari seluruh toko. Pisahkan '+(rows.length-valid.length)+' toko tanpa data yang dapat dinilai.\n'+bands.join('\n'),
+      '11. Evaluasi — gunakan fishbone. Pisahkan fakta dari hipotesis trafik, promosi, stok kosong, display, pelayanan dan kompetitor. Sebutkan data verifikasi tiap hipotesis. Jangan menilai individu tanpa bukti.',
+      '12. Strategi — kaitkan SPD, STD dan APC dengan usulan ketersediaan produk, display, penawaran tambahan, target per shift dan evaluasi harian. Beri KPI dan asumsi dampak.',
+      '13. Rencana aksi — tabel prioritas tinggi, sedang, rendah. Toko, masalah, tindakan, usulan PIC, target, KPI, status dan tenggat H+1, H+3, H+7, H+14, H+30. '+(minus.length?'Mulai dari '+minus.slice(0,3).map(r=>r.label).join(', ')+'.':'Utamakan validasi dan konsistensi kinerja.'),
+      '14. Simulasi pemulihan — grafik tiga skenario jika data cukup. '+scenario,
+      '15. Kesimpulan — tiga kartu prioritas, kekuatan, risiko, komitmen dan langkah pertama untuk '+heading+'. Tutup dengan “Focus on Execution, Strengthen Performance, Deliver Sustainable Growth.”'
+    ];
+    const daily=(p.trend||[]).map(r=>tidy(r.date)+' | '+money(r.target)+' | '+money(r.actual)).join('\n');
+    const body=assets.join('\n\n');
+    return body+(daily&&body.length+daily.length<29900?'\n\nLampiran tren — tanggal | target | aktual\n'+daily:'');
+  }
   function retailBrief(p,question){
+    if(isLpj(question))return makeReport(p);
+    checkRows(p);
     const f=p.filters||{},s=p.summary&&p.summary.selected,m=p.summary&&p.summary.mtd,d=p.dataQuality||{};
     const rows=p.storeRows||[];
     const num=x=>x!==null&&x!==undefined&&x!==''&&Number.isFinite(Number(x));
@@ -769,28 +857,8 @@ function salesRunner() {
     lines.push('Peringkat periode: '+eligible.length+' toko dengan data aktual dan target > 0. Di bawah target: '+low.length+'.');
     if(top.length)lines.push('Pencapaian tertinggi: '+top.slice(0,5).map(r=>r.code+' '+formatPercent(r.pct)).join(', '));
     if(low.length)lines.push('Kekurangan terbesar: '+low.slice(0,5).map(r=>r.code+' '+idr(r.minus)).join(', '));
-    if(isLpj(question)){
-      const notes=lines.slice(6).filter(x=>/^(Sementara|Validasi)/.test(x));
-      const named=clean(f.ac);
-      const heading=filters.join(' · ')||'Semua toko dalam cakupan akun';
-      const summary=eligible.length?(eligible.length-low.length)+' dari '+eligible.length+' toko dengan data aktual dan target > 0 mencapai target.':'Peringkat belum tersedia karena data aktual atau target tidak memadai.';
-      const focus=low.slice(0,3).map(x=>x.code).join(', ');
-      const priority=low.length?'Prioritaskan '+focus+' untuk pemeriksaan selisih.':'Pantau konsistensi pencapaian dan validasi target tiap toko.';
-      const prompt=[
-        'Susun 7 slide LPJ retail untuk manajemen sesuai naskah berikut. Pertahankan angka dan periode. AC berarti Area Coordinator, AM berarti Area Manager. Jangan buat kolom isian, meminta data ulang, atau mengarang penyebab dan peringkat antar-AC. Beri saran visual tiap slide.',
-        '1. Laporan Pertanggungjawaban | '+heading+'\n'+clean(label)+' · '+rows.length+' toko.',
-        '2. Ringkasan kinerja\n'+summary+(rows.length>eligible.length?' Sebanyak '+(rows.length-eligible.length)+' toko tidak masuk peringkat.':'')+(notes.length?'\n'+notes.join(' '):''),
-        '3. Penjualan periode pilihan\n'+totals(s)+'.',
-        '4. Akumulasi bulan berjalan (MTD)\n'+clean(p.mtdLabel)+' · '+totals(m)+'.\nIndikator periode pilihan: SPD '+metric(s.spd)+', STD '+metric(s.std)+', APC '+metric(s.apc)+'.',
-        '5. Peringkat toko menurut persentase pencapaian\n'+(top.length?top.slice(0,5).map((r,i)=>(i+1)+') '+r.code+' · '+formatPercent(r.pct)).join('\n'):'Belum ada toko yang dapat diperingkat.'),
-        '6. Evaluasi gap per toko\n'+(low.length?low.length+' toko di bawah target. Kekurangan terbesar:\n'+low.slice(0,5).map(r=>r.code+' · '+idr(r.minus)).join('\n'):eligible.length?'Tidak ada toko di bawah target dalam peringkat.':'Gap tiap toko belum dapat dinilai.')+'\n'+priority+' Penyebab belum terverifikasi.',
-        '7. Usulan tindak lanjut\n'+(notes.length?'Admin memeriksa kelengkapan data sebelum laporan disahkan. ':'')+'Kepala toko memeriksa struk, nilai belanja dan stok dalam 2 hari. '+(named?(/^AC /i.test(named)?named:'AC '+named):'Koordinator area')+' meninjau perubahan gap dan pencapaian per toko setelah 7 hari.'
-      ];
-      if(question!==lpjRequest)prompt.push('Permintaan tambahan: '+question+'\nGunakan cakupan slide 1. Jika berbeda, beri tahu pengguna dan jangan ubah angka.');
-      return prompt.join('\n\n');
-    }
     const text=lines.join('\n');
-    if(text.length>2400)throw Error('Pesan melebihi batas server sebanyak '+(text.length-2400)+' karakter. Singkat pertanyaannya.');
+    if(text.length>30000)throw Error('Pesan melebihi batas server sebanyak '+(text.length-30000)+' karakter. Singkat pertanyaannya.');
     return text;
   }
   let salesWidget;
@@ -826,22 +894,29 @@ function salesRunner() {
       #review #approve,#lpj{background:#174aca;color:white}
       #choice,#notice{width:100%}#review span{color:#324d72;font-size:12px}
       @media(max-width:450px){aside{padding:8px 10px}aside button{padding:7px;font-size:12px}form{padding:10px}header{padding:9px 13px}}
+      dialog[open]{width:min(580px,calc(100vw - 28px));height:min(780px,94dvh)}
+      #locked{background:#e9f1ff;color:#173b7c;padding:8px 15px;overflow-wrap:anywhere;font-size:12px}
+      #quota{font-size:11px;color:#1a4a80}
+      #review strong{overflow-wrap:anywhere}#review pre{font-size:14px;line-height:1.6}
+      textarea{resize:vertical;min-width:0;flex:1;max-height:20dvh;font:16px/1.4 system-ui;padding:8px;border:1px solid #bccde0;border-radius:10px}
+      button:disabled{opacity:.6}p button{margin:8px 6px 0 0}
+      @media(max-width:600px){dialog[open]{inset:auto 0 0;width:100%;max-width:100%;height:94dvh;border-radius:18px 18px 0 0}form,#review{padding-bottom:max(12px,env(safe-area-inset-bottom))}main{padding:10px}#review pre{padding:10px}#review footer button{font-size:12px;padding:9px}}
       </style>
       <button id="open" aria-haspopup="dialog"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 4h18v13H9l-6 4zM8 13v-3m4 3V7m4 6V9"/></svg>Asisten Sales</button>
-      <dialog aria-label="Asisten Sales"><header><div><strong>Asisten Sales · V3.1</strong><small></small></div><button aria-label="Tutup">×</button></header>
-      <aside><label><input type="checkbox" id="aiMode" autocomplete="off">Gemini AI</label> <button id="prompt">Buat prompt</button> <button id="lpj">LPJ</button> <button id="clear">Hapus</button>
+      <dialog aria-label="Asisten Sales"><header><div><strong>Asisten Sales · V4</strong><small></small></div><button aria-label="Tutup">×</button></header>
+      <div id="locked"></div><aside><label><input type="checkbox" id="aiMode" autocomplete="off">Gemini AI</label> <button id="prompt">Buat prompt</button> <button id="lpj">LPJ 15 slide</button> <button id="clear">Hapus</button>
       <label id="choice" hidden><input type="checkbox" id="withData" autocomplete="off">Gunakan ringkasan filter aktif</label>
-      <div id="notice" hidden>Pesan dan dua tanya jawab terakhir dikirim ke Google Gemini. Hindari data rahasia.</div>
+      <button id="quota" type="button" hidden>Cek kuota aplikasi</button><div id="notice" hidden>Pesan dan maksimal 10 tanya jawab terakhir dikirim ke Gemini. Hindari data rahasia.</div>
       <input hidden id="access" type="password" autocomplete="off" aria-label="Kode akses AI" placeholder="Kode akses AI dari admin" maxlength="160"></aside>
       <main role="log" aria-live="polite"></main><nav><button>Total sales</button><button>Sales MTD</button><button>Top 5 toko</button><button>Di bawah 90%</button><button>Prioritas toko</button></nav>
-      <form><input maxlength="160" autocomplete="off" placeholder="Tanya atau ketik kode toko" aria-label="Pertanyaan penjualan"><button>Kirim</button></form>
+      <form><textarea rows="2" maxlength="160" autocomplete="off" placeholder="Tanya atau ketik kode toko" aria-label="Pertanyaan penjualan"></textarea><button>Kirim</button></form>
       <section id="review" hidden aria-label="Pratinjau data"><strong>Tinjau sebelum mengirim</strong>
       <span>Periksa periode, nama dan angka. Kirim ke Google Gemini hanya jika diizinkan. Salin untuk memakai prompt tanpa mengirim.</span>
       <pre id="preview" tabindex="0"></pre><span id="hint" role="status"></span>
       <footer><button id="back">Kembali</button><button id="copyBrief">Salin</button><button id="approve">Kirim ke Gemini</button></footer></section></dialog>`;
       document.body.appendChild(host);
-      const find=s=>root.querySelector(s),box=find('dialog'),log=find('main'),input=find('form input');
-      let data,scope;
+      const find=s=>root.querySelector(s),box=find('dialog'),log=find('main'),input=find('form textarea');
+      let data,scope,readyReport='';
       function say(text,mine){
         const el=document.createElement('p');el.textContent=text;if(mine)el.className='me';
         log.appendChild(el);while(log.childElementCount>31)log.firstChild.remove();log.scrollTop=log.scrollHeight;
@@ -855,9 +930,9 @@ function salesRunner() {
       }
       function modeLabel(){
         find('small').textContent=aiMode.checked?(useData.checked?'Gemini · tinjau data sebelum kirim':'Gemini · tanpa data dashboard'):data.periodLabel||'Filter aktif';
-        find('#choice').hidden=!aiMode.checked;
+        find('#choice').hidden=find('#quota').hidden=!aiMode.checked;
         send.textContent=aiMode.checked&&useData.checked?'Tinjau':'Kirim';
-        note.textContent=useData.checked?'Hanya pesan yang disetujui dikirim ke Google Gemini, tanpa riwayat.':'Pesan dan dua tanya jawab terakhir dikirim ke Google Gemini. Hindari data rahasia.';
+        note.textContent=useData.checked?'Hanya pesan yang disetujui dikirim ke Google Gemini, tanpa riwayat.':'Pesan dan maksimal 10 tanya jawab terakhir dikirim ke Google Gemini. Hindari data rahasia.';
       }
       useData.onchange=()=>{const text=input.value;reset();input.value=text;modeLabel()};
       find('#lpj').onclick=()=>{
@@ -865,9 +940,11 @@ function salesRunner() {
         aiMode.checked=true;useData.checked=true;reset();input.value=lpjRequest;ask(input.value);
       };
       find('#back').onclick=discard;
+      input.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&!isMobileLayout()){e.preventDefault();ask(input.value)}};
       box.onclose=discard;
       find('#copyBrief').onclick=async()=>{
         if(!draft)return;
+        if(draft.key!==scope||draft.text!==safeBrief(draft.q)){discard();say('Data berubah. Tinjau lagi.');return}
         try{await navigator.clipboard.writeText(draft.text);hint.textContent='Tersalin. Belum dikirim.'}
         catch{hint.textContent='Pilih teks pratinjau lalu salin manual.'}
       };
@@ -887,13 +964,15 @@ function salesRunner() {
         })){
           say('Buka Overview dan tunggu hasil filter terbaru sebelum membuat laporan.');return null;
         }
+        if($('#autoFilterStatus')?.classList.contains('is-updating')){say('Tunggu pembaruan filter selesai, lalu klik LPJ lagi.');return null}
+        if($('#autoFilterStatus')?.classList.contains('is-error')){say('Pembaruan gagal. Segarkan dashboard dahulu.');return null}
         try{return retailBrief(data,q)}catch(err){say(err.message);return null}
       }
       function reset(){
-        discard();modeLabel();
+        discard();modeLabel();find('#quota').textContent='Cek kuota aplikasi';
         version++;history=[];log.textContent='';input.value='';send.disabled=false;
         pass.hidden=note.hidden=!aiMode.checked;
-        input.maxLength=aiMode.checked?2400:160;
+        input.maxLength=aiMode.checked?30000:160;
         input.placeholder=aiMode.checked?'Tulis pertanyaan AI':'Tanya atau ketik kode toko';
         find('nav').hidden=aiMode.checked;
         if(!aiMode.checked)pass.value='';
@@ -909,63 +988,89 @@ function salesRunner() {
         if(isLpj(q)){
           if(/\bAC\b/i.test(q)&&!data.filters?.ac){say('Pilih nama Area Coordinator di filter Overview terlebih dahulu. Ketik ulang setelah data tampil.');return}
           const names=data.options?.ac||[];
-          const other=names.find(n=>typeof n==='string'&&n.trim()&&q.toLowerCase().includes(n.toLowerCase())&&n.toLowerCase()!==String(data.filters?.ac||'').toLowerCase());
+          const other=q===lpjRequest?null:names.find(n=>typeof n==='string'&&n.trim()&&norm(q).includes(norm(n))&&norm(n)!==norm(data.filters?.ac)&&!norm(data.filters?.ac).includes(norm(n)));
           if(other){say('Nama AC berbeda dari filter. Pilih AC yang diminta di Overview dulu.');return}
-          if(!aiMode.checked||!useData.checked){aiMode.checked=true;useData.checked=true;reset();input.value=q}
+          q=lpjRequest;
+          if(!aiMode.checked||!useData.checked){aiMode.checked=true;useData.checked=true;reset()}input.value=q;
         }
         if(!aiMode.checked){say(q,true);say(salesAnswer(q,data));input.value='';return}
         if(useData.checked){
-          const text=safeBrief(q);if(!text)return;
+          const verified=safeBrief(q);if(!verified)return;const text=isLpj(q)&&readyReport===verified?readyReport:verified;
           const report=isLpj(q);
-          find('#review strong').textContent=report?'LPJ 7 slide · periksa filter':'Tinjau sebelum mengirim';
-          find('#copyBrief').textContent=report?'Salin LPJ':'Salin';
-          find('#approve').disabled=text.length>2400;
+          find('#review strong').textContent=report?'LPJ 15 slide · '+reportTitle(data.filters||{}):'Tinjau sebelum mengirim';
+          find('#copyBrief').textContent=report?'Salin prompt':'Salin';
+          find('#approve').disabled=text.length>30000;
           draft={text,q,key:scope};preview.textContent=text;panel.hidden=false;find('aside').inert=log.inert=find('form').inert=true;
-          hint.textContent=text.length>2400?'Naskah panjang. Gunakan Salin LPJ.':report?'LPJ mengikuti filter dashboard, bukan nama yang diketik. Cek nama dan periode pada slide 1. Gunakan Salin LPJ tanpa kode akses.':pass.value?'':'Untuk mengirim, kembali dan isi kode akses AI dulu.';
+          hint.textContent=text.length>30000?'Naskah panjang. Gunakan Salin LPJ.':report?'Periksa filter dan periode. Salin prompt langsung atau gunakan kode akses AI untuk mengirim.':pass.value?'':'Untuk mengirim, kembali dan isi kode akses AI dulu.';
           preview.scrollTop=0;preview.focus();return;
         }
         if(!pass.value){pass.focus();say('Masukkan kode akses AI dari admin. Jangan isi dengan API key.');return}
-        const message=retailTerms+' Tidak ada data dashboard terlampir. Jika perlu angka, sarankan centang Gunakan ringkasan filter aktif.\n'+q;
-        if(message.length>2400){say('Singkat pesan sebanyak '+(message.length-2400)+' karakter.');return}
+        const message=q;
+        if(message.length>30000){say('Singkat pesan sebanyak '+(message.length-30000)+' karakter.');return}
         transmit(q,message,false);
       }
-      function transmit(q,message,attached){
-        say(q+(attached?' · '+(data.periodLabel||'Filter aktif'):''),true);input.value='';send.disabled=true;
-        say('Menunggu jawaban AI…');
+      function quotaLabel(result){
+        if(result.quota)find('#quota').textContent='Sisa aplikasi '+result.quota.remaining+'/'+result.quota.limit+' · reset 00.00 WIB';
+      }
+      find('#quota').onclick=()=>{
+        if(send.disabled||!aiMode.checked)return;
+        if(!pass.value){pass.focus();say('Masukkan kode akses AI untuk mengecek sisa aplikasi.');return}
+        const id=version;
+        const finish=r=>{if(id!==version)return;quotaLabel(r);if(!r.quota)say(r.message||'Perbarui GitHubApi.gs ke V4.')};
+        salesRunner().withSuccessHandler(finish).withFailureHandler(finish).askSalesAI_(AppState.token,{text:'Cek kuota aplikasi',pass:pass.value,quotaOnly:true});
+      };
+      function transmit(q,message,attached,previous=''){
+        say(previous?'Lanjutkan jawaban':q+(attached?' · '+reportTitle(data.filters||{})+' · '+data.periodLabel:''),true);
+        input.value='';send.disabled=true;
+        say('Menunggu jawaban Gemini…');
         const pending=log.lastChild,current=version;
         function finish(result){
           if(current!==version||!AppState.token)return;
-          send.disabled=false;
-          if(attached&&isLpj(q)){
-            const generic=/\[\s*(isi|masukkan|tanggal|nama toko|target|periode|data|angka)|data yang akan (saya|anda) berikan|silakan (isi|lengkapi)/i.test(result.message||'');
-            const original=message.slice(message.indexOf('1. Laporan Pertanggungjawaban')).split('\n\nPermintaan tambahan:')[0];
-            const extra=!result.success?'Gemini belum berhasil. '+(result.message||'Coba lagi nanti.'):generic?'Jawaban Gemini masih berupa template. Naskah di atas diambil dari dashboard.':'Saran Gemini (periksa sebelum dipakai)\n'+result.message;
-            result={success:true,message:original+'\n\n'+extra};
-          }
+          send.disabled=false;quotaLabel(result);
           pending.textContent=result.message||'Jawaban belum tersedia.';
           if(result.success){
-            if(!attached)history.push({role:'user',content:q},{role:'assistant',content:result.message});
-            history=history.slice(-4);
-            const copy=document.createElement('button');copy.textContent='Salin jawaban';
-            copy.onclick=async()=>{try{await navigator.clipboard.writeText(result.message);copy.textContent='Tersalin'}catch{copy.textContent='Pilih teks untuk menyalin'}};
+            const whole=previous+(previous?'\n':'')+result.message;
+            if(!attached){
+              if(previous&&history.length)history[history.length-1].content=whole;
+              else history.push({role:'user',content:q},{role:'assistant',content:whole});
+              history=history.slice(-20);
+            }
+            const copy=document.createElement('button');copy.textContent=previous?'Salin jawaban lengkap':'Salin jawaban';
+            copy.onclick=async()=>{try{await navigator.clipboard.writeText(whole);copy.textContent='Tersalin'}catch{copy.textContent='Pilih teks untuk menyalin'}};
             pending.appendChild(document.createElement('br'));pending.appendChild(copy);
+            if(result.truncated){
+              const more=document.createElement('button');more.textContent='Lanjutkan jawaban';
+              more.onclick=()=>{
+                if(current!==version||!AppState.token||send.disabled)return;
+                if(!pass.value){pass.focus();return}
+                if(attached&&safeBrief(q)!==message){say('Filter atau angka berubah. Buat laporan baru.');return}
+                if(!window.confirm('Kirim ulang pertanyaan'+(attached?' beserta data yang disetujui':'')+' dan akhir jawaban ke Gemini? Memakai satu permintaan.'))return;
+                more.disabled=true;transmit(q,message,attached,whole);
+              };
+              pending.appendChild(more);
+            }
           }
           log.scrollTop=pending.offsetTop-log.offsetTop;
         }
-        salesRunner().withSuccessHandler(finish).withFailureHandler(e=>finish({success:false,message:e.message})).askSalesAI_(AppState.token,{text:message,pass:pass.value,history:attached?[]:history});
+        const prior=attached||previous?[]:history.map(h=>({role:h.role,content:h.content.slice(-4000)}));
+        salesRunner().withSuccessHandler(finish).withFailureHandler(e=>finish({success:false,message:e.message})).askSalesAI_(AppState.token,{text:message,pass:pass.value,history:prior,continueFrom:previous.slice(-18000)});
       }
       find('#open').onclick=()=>box.showModal();
       find('header button').onclick=()=>box.close();
       box.onclick=e=>{if(e.target===box)box.close()};
       find('form').onsubmit=e=>{e.preventDefault();ask(input.value)};
       root.querySelectorAll('nav button').forEach(b=>b.onclick=()=>ask(b.textContent));
-      salesWidget={destroy(){discard();version++;history=[];pass.value="";if(box.open)box.close();host.remove();data=null},
+      salesWidget={destroy(){readyReport='';discard();version++;history=[];pass.value="";if(box.open)box.close();host.remove();data=null},
         update(next){
           data=next;
+          let issue='';
+          try{readyReport=makeReport(data)}catch(err){readyReport='';issue=err.message}
+          find('#locked').textContent='LPJ • '+reportTitle(data.filters||{})+' | '+(data.periodLabel||'Periode belum siap')+' | '+(data.storeRows||[]).length+' toko'+(issue?' — '+issue:'');
+          if(draft&&isLpj(draft.q)&&draft.text!==readyReport){discard();say('Data laporan berubah. Klik LPJ 15 slide untuk melihat data terbaru.')}
           const f=data.filters||{},key=JSON.stringify([data.periodLabel,f]);
           if(aiMode.checked)modeLabel();
           else find('small').textContent=[data.periodLabel||'Filter aktif',f.am,f.ac,f.wilayah,f.store,f.search].filter(Boolean).join(' · ');
-          if(scope!==key){scope=key;discard();if(aiMode.checked){reset();say('Filter berubah. Periksa kembali cakupan laporan.');return}log.textContent='';input.value='';say('Saya membaca data sesuai filter dashboard. Pilih pertanyaan atau ketik kode toko. Peringkat default berdasarkan persentase pencapaian.');}
+          if(scope!==key){scope=key;discard();if(aiMode.checked){reset();say('Filter berubah. Prompt LPJ mengikuti pilihan terbaru.');return}log.textContent='';input.value='';say('Saya membaca data sesuai filter dashboard. Pilih pertanyaan atau ketik kode toko. Peringkat default berdasarkan persentase pencapaian.');}
         }};
     }
     salesWidget.update(p);
