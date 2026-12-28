@@ -4,7 +4,7 @@ function salesRunner() {
     withSuccessHandler(f) { ok = f; return runner; },
     withFailureHandler(f) { fail = f; return runner; }
   };
-  for (const method of 'doLogin doLogout getDashboardData getStoresNotEod getStoreDailyDetail getAdminData syncSalesDataNow saveAdminSettings checkSourceConnection addAllowedUser saveStoreMapping setAllowedUserStatus'.split(' ')) {
+  for (const method of 'doLogin doLogout getDashboardData getStoresNotEod getStoreDailyDetail getAdminData syncSalesDataNow saveAdminSettings checkSourceConnection addAllowedUser saveStoreMapping setAllowedUserStatus askSalesAI_'.split(' ')) {
     runner[method] = (...args) => {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), method === 'doLogin' ? 45000 : 370000);
@@ -156,6 +156,7 @@ function salesRunner() {
   }
 
   function showLogin() {
+    refreshSalesWidget(null);
     $('#loginView').hidden = false;
     $('#appView').hidden = true;
   }
@@ -672,7 +673,160 @@ function salesRunner() {
     select.value = uniqueValues.includes(current) ? current : '';
   }
 
+  // Asisten Sales: hanya membaca hasil dashboard yang sudah diterima.
+  function salesAnswer(question,p) {
+    const q=question.trim().toLowerCase();
+    const help='Coba “Total sales”, “Gap target”, “Top 5 toko”, “Toko di bawah 90%”, “Sales MTD”, atau ketik kode toko.';
+    if (!p || !p.summary) return 'Tunggu sampai data dashboard tersedia.';
+    if (/\b(kemarin|hari ini|besok|tanggal|minggu|bulan lalu|tahun|tgl|januari|februari|maret|april|mei|juni|juli|agustus|september|oktober|november|desember)\b|\d[/-]\d/.test(q))
+      return 'Pilih tanggal di filter dashboard, terapkan, lalu tanyakan lagi tanpa menyebut tanggal.';
+    if (/\b(am|ac|wilayah)\b/.test(q)) return 'Pilih AM, AC atau wilayah di filter dashboard dulu, lalu tanyakan total atau peringkat toko.';
+    if (/\b(kenapa|mengapa|penyebab|prediksi|ramal|eod|bandingkan|hapus|ubah|simpan)\b/.test(q)) return 'Saya hanya bisa membaca angka pada dashboard. '+help;
+    const mtd=/\bmtd\b/.test(q), prefix=mtd?'mtd':'selected';
+    const period=(mtd?p.mtdLabel:p.periodLabel)||(mtd?'MTD':'Periode pilihan');
+    const valid=v=>v!==null && v!==undefined && v!=='' && Number.isFinite(+v);
+    function metrics(a,t){
+      let result='Sales  '+formatCurrency(a)+'\nTarget  '+formatCurrency(t);
+      if(!valid(a)||!valid(t)||+t<=0) return result+'\nPencapaian tidak tersedia.';
+      return result+'\nPencapaian  '+formatPercent(100*a/t)+'\n'+(a-t<0?'Kurang '+formatCurrency(t-a):a-t>0?'Melampaui target '+formatCurrency(a-t):'Tepat sesuai target');
+    }
+    const rows=(p.storeRows||[]).map(r=>{
+      const a=r[prefix+'Actual'],t=r[prefix+'Target'];
+      return {code:String(r.code||r.storeCode||''),name:r.name||r.storeName||'',a,t,
+        pct:valid(a)&&valid(t)&&+t>0?100*a/t:null};
+    });
+    const tokens=q.split(/[^a-z0-9_-]+/);
+    const match=rows.filter(r=>r.code&&tokens.includes(r.code.toLowerCase()));
+    if(match.length>1) return 'Tanyakan satu kode toko setiap kali.';
+    if(match.length) {
+      const r=match[0];
+      return period+'\n'+r.code+' · '+r.name+'\n'+metrics(r.a,r.t);
+    }
+    if(/\b(?=[a-z0-9]*[a-z])(?=[a-z0-9]*\d)[a-z0-9]{3,}\b/.test(q))return 'Kode tidak ditemukan dalam filter aktif. Cek Detail Penjualan.';
+    const below=/bawah|belum|kurang dari|tidak capai|gagal/.test(q);
+    const low=below||/terendah|terkecil|terburuk|bottom/.test(q);
+    const above=/di atas|diatas|lebih dari|sudah capai/.test(q);
+    if(low||above||/tertinggi|terbesar|terbaik|top|peringkat|ranking|prioritas/.test(q)){
+      const threshold=q.match(/(\d+(?:[.,]\d+)?)\s*%/);
+      const limit=threshold?Number(threshold[1].replace(',','.')):100;
+      const count=Math.min(20,Math.max(1,Number((q.match(/(?:top|bottom|peringkat|ranking)\s*(\d+)|(\d+)\s+toko/)||[]).find((v,i)=>i&&v)||5)));
+      const sales=!below&&!above&&/sales|omzet|penjualan|actual|aktual/.test(q);
+      const gap=/prioritas|gap|kekurangan/.test(q);
+      const eligible=rows.filter(r=>sales?valid(r.a):r.pct!==null);
+      if(!eligible.length) return period+'\nData toko untuk peringkat ini belum tersedia.';
+      const ranked=eligible.filter(r=>(!below||r.pct<limit)&&(!above||(q.includes('sudah')?r.pct>=limit:r.pct>limit))&&(!gap||r.t>r.a));
+      const score=r=>gap?r.t-r.a:sales?+r.a:r.pct;
+      ranked.sort((a,b)=>(low&&!gap?1:-1)*(score(a)-score(b)));
+      const label=gap?'Kekurangan terbesar':sales?'Sales': 'Pencapaian';
+      return period+'\n'+label+(below?' < '+limit+'%':above?(q.includes('sudah')?' ≥ ':' > ')+limit+'%':'')+' · '+ranked.length+' toko'+
+        ranked.slice(0,count).map((r,i)=>'\n'+(i+1)+'. '+r.code+' '+r.name+' · '+(sales||gap?formatCurrency(score(r)):formatPercent(r.pct))+(sales?'':' · '+formatCurrency(r.a))).join('')+
+        (eligible.length<rows.length?'\n'+(rows.length-eligible.length)+' toko tanpa data lengkap atau target positif dikecualikan.':'');
+    }
+    if(/jumlah toko|berapa toko/.test(q))return period+'\n'+rows.length+' toko dalam filter aktif.';
+    if(/\btoko\b/.test(q))return 'Masukkan kode toko sesuai Detail Penjualan, atau ketik “Top 5 toko”.';
+    if(/\b(sales|total|omzet|omset|penjualan|target|gap|kurang|pencapaian|achievement|ach|acv|aktual|actual|ringkasan|mtd|rekap|performa)\b/.test(q)){
+      const s=p.summary[prefix];
+      return s?period+'\n'+metrics(s.actual,s.target):'Ringkasan belum tersedia.';
+    }
+    return help;
+  }
+
+  let salesWidget;
+  function refreshSalesWidget(p){
+    if(!AppState.token||!p){if(salesWidget)salesWidget.destroy();salesWidget=null;return;}
+    if(!salesWidget){
+      const host=document.createElement('div');
+      const root=host.attachShadow({mode:'open'});
+      root.innerHTML=`<style>
+      :host{font:14px/1.5 Inter,system-ui,sans-serif;color:#152944}
+      button,input{font:inherit;box-sizing:border-box}button{cursor:pointer;border:0;font-weight:600}
+      button:focus-visible,input:focus-visible{outline:3px solid #22b8c4;outline-offset:2px}
+      #open,dialog{position:fixed;inset:auto max(14px,env(safe-area-inset-right)) max(18px,env(safe-area-inset-bottom)) auto;margin:0}
+      #open{z-index:85;box-shadow:0 5px 18px #10265140;border-radius:25px;padding:11px 17px;background:#174aca;color:white;display:flex;gap:8px;align-items:center}
+      dialog{padding:0;border:none;border-radius:20px;width:min(390px,calc(100vw - 28px));max-width:none;max-height:none;color:inherit;background:#f3f7fc;box-shadow:0 18px 55px #071a4040}
+      dialog[open]{display:flex;flex-direction:column;height:min(534px,86vh);height:min(534px,86dvh)}
+      dialog::backdrop{background:#081a3833}
+      header,form,nav{display:flex;align-items:center;gap:8px;padding:13px 16px}
+      header{background:#102952;color:white}header div{flex:1}strong{font-size:17px}small{display:block;color:#cfe4ff;font-size:12px;overflow-wrap:anywhere}
+      header button{background:none;color:white;font-size:23px;padding:4px 9px}
+      main{overflow:auto;flex:1;padding:15px;overscroll-behavior:contain}
+      p{margin:0 0 10px;background:white;padding:11px 13px;border-radius:4px 15px 15px;white-space:pre-wrap;overflow-wrap:anywhere;width:fit-content;max-width:90%;box-shadow:0 1px 4px #1231}
+      .me{margin-left:auto;background:#174aca;color:white;border-radius:15px 4px 15px 15px}
+      nav{flex-wrap:wrap;padding-block:8px}nav button{font-size:12px;padding:7px 10px;background:#e2ecff;color:#173e8b;border-radius:16px}
+      form{background:white}input{min-width:0;flex:1;font-size:16px;padding:10px;border:1px solid #bbcbe0;border-radius:11px;color:#102952;background:white}
+      form button{padding:11px;background:#174aca;color:white;border-radius:11px}
+      [hidden]{display:none!important}aside{padding:8px 16px;background:white;font-size:13px}aside button,p button{padding:6px 9px;background:#e4efff;color:#153b79;border-radius:9px}aside label{display:inline-flex;align-items:center;gap:5px}aside input[type=checkbox]{accent-color:#174aca}aside #access{width:100%;margin-top:6px}aside #notice{font-size:12px;color:#445570}main{min-height:65px}dialog{overflow:auto}
+      </style>
+      <button id="open" aria-haspopup="dialog"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 4h18v13H9l-6 4zM8 13v-3m4 3V7m4 6V9"/></svg>Asisten Sales</button>
+      <dialog aria-label="Asisten Sales"><header><div><strong>Asisten Sales</strong><small></small></div><button aria-label="Tutup">×</button></header>
+      <aside><label><input type="checkbox" id="aiMode" autocomplete="off">Gemini AI</label> <button id="prompt">Buat prompt</button> <button id="clear">Hapus</button>
+      <div id="notice" hidden>Pesan dan dua tanya jawab terakhir dikirim ke Google Gemini. Hindari data rahasia.</div>
+      <input hidden id="access" type="password" autocomplete="off" aria-label="Kode akses AI" placeholder="Kode akses AI dari admin" maxlength="160"></aside>
+      <main role="log" aria-live="polite"></main><nav><button>Total sales</button><button>Sales MTD</button><button>Top 5 toko</button><button>Di bawah 90%</button><button>Prioritas toko</button></nav>
+      <form><input maxlength="160" autocomplete="off" placeholder="Tanya atau ketik kode toko" aria-label="Pertanyaan penjualan"><button>Kirim</button></form></dialog>`;
+      document.body.appendChild(host);
+      const find=s=>root.querySelector(s),box=find('dialog'),log=find('main'),input=find('input');
+      let data,scope;
+      function say(text,mine){
+        const el=document.createElement('p');el.textContent=text;if(mine)el.className='me';
+        log.appendChild(el);while(log.childElementCount>31)log.firstChild.remove();log.scrollTop=log.scrollHeight;
+      }
+      const aiMode=find('#aiMode'),pass=find('#access'),note=find('#notice'),send=find('form button');
+      let history=[],version=0;
+      function reset(){
+        find('small').textContent=aiMode.checked?'Gemini · tanpa data dashboard':data.periodLabel||'Filter aktif';
+        version++;history=[];log.textContent='';input.value='';send.disabled=false;
+        pass.hidden=note.hidden=!aiMode.checked;
+        input.maxLength=aiMode.checked?2400:160;
+        input.placeholder=aiMode.checked?'Tulis pertanyaan AI':'Tanya atau ketik kode toko';
+        find('nav').hidden=aiMode.checked;
+        if(!aiMode.checked)pass.value='';
+        say(aiMode.checked?'Mau bikin prompt? Contoh: Buat prompt untuk menyusun briefing pagi tim toko.':'Saya membaca data sesuai filter aktif. Coba ketik kode toko. Peringkat default berdasarkan pencapaian.');
+      }
+      aiMode.onchange=reset;
+      find('#clear').onclick=()=>{pass.value='';reset()};
+      find('#prompt').onclick=()=>{aiMode.checked=true;reset();input.value='Buatkan prompt untuk ';input.focus()};
+      function ask(q){
+        q=q.trim();
+        if(!q||!AppState.token||send.disabled)return;
+        if(!aiMode.checked){say(q,true);say(salesAnswer(q,data));input.value='';return}
+        if(!pass.value){pass.focus();say('Masukkan kode akses AI dari admin. Jangan isi dengan API key.');return}
+        say(q,true);input.value='';send.disabled=true;
+        say('Menunggu jawaban AI…');
+        const pending=log.lastChild,current=version;
+        function finish(result){
+          if(current!==version||!AppState.token)return;
+          send.disabled=false;
+          pending.textContent=result.message||'Jawaban belum tersedia.';
+          if(result.success){
+            history.push({role:'user',content:q},{role:'assistant',content:result.message});
+            history=history.slice(-4);
+            const copy=document.createElement('button');copy.textContent='Salin jawaban';
+            copy.onclick=async()=>{try{await navigator.clipboard.writeText(result.message);copy.textContent='Tersalin'}catch{copy.textContent='Pilih teks untuk menyalin'}};
+            pending.appendChild(document.createElement('br'));pending.appendChild(copy);
+          }
+          log.scrollTop=pending.offsetTop-log.offsetTop;
+        }
+        salesRunner().withSuccessHandler(finish).withFailureHandler(e=>finish({success:false,message:e.message})).askSalesAI_(AppState.token,{text:q,pass:pass.value,history});
+      }
+      find('#open').onclick=()=>box.showModal();
+      find('header button').onclick=()=>box.close();
+      box.onclick=e=>{if(e.target===box)box.close()};
+      find('form').onsubmit=e=>{e.preventDefault();ask(input.value)};
+      root.querySelectorAll('nav button').forEach(b=>b.onclick=()=>ask(b.textContent));
+      salesWidget={destroy(){version++;history=[];pass.value="";if(box.open)box.close();host.remove();data=null},
+        update(next){
+          data=next;
+          const f=data.filters||{},key=JSON.stringify([data.periodLabel,f]);
+          find('small').textContent=aiMode.checked?"Gemini · tanpa data dashboard":[data.periodLabel||'Filter aktif',f.am,f.ac,f.wilayah,f.store,f.search].filter(Boolean).join(' · ');
+          if(scope!==key){scope=key;if(aiMode.checked)return;log.textContent='';input.value='';say('Saya membaca data sesuai filter dashboard. Pilih pertanyaan atau ketik kode toko. Peringkat default berdasarkan persentase pencapaian.');}
+        }};
+    }
+    salesWidget.update(p);
+  }
+
   function renderAll(payload) {
+    refreshSalesWidget(payload);
     if (!payload) return;
     AppState.payload = payload;
     const selected = payload.summary.selected || {};
