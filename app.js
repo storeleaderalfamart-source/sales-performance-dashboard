@@ -137,6 +137,8 @@ function salesRunner() {
       if (exportButton) exportCurrentPage();
       const chartButton = event.target.closest('[data-export-chart]');
       if (chartButton) exportChart(chartButton.dataset.exportChart);
+      const orgImageButton = event.target.closest('[data-export-org-image]');
+      if (orgImageButton) { exportOrgImage(orgImageButton.dataset.exportOrgImage); return; }
       const tableButton = event.target.closest('[data-export-table]');
       if (tableButton) exportTable();
       const sortButton = event.target.closest('[data-sort-index]');
@@ -1854,6 +1856,116 @@ function salesRunner() {
       { name: 'SPD_MART_202612', type: 'ARSIP DATA MART', rows: 125000, columns: 13 }
     ] }, { initialized: true, status: 'DEMO', sourceRowsTotal: 125000, processedRows: 125000, pendingRows: 0, latestDate: '2026-12-10', lastSyncAt: 'Mode simulasi', schemaVersion: 'SUPABASE' });
     $('#connectionStatus').textContent = 'Mode demo';
+  }
+
+  // Dedicated organisation-only report. Render from the filtered payload,
+  // not a viewport screenshot (which may omit rows on small devices).
+  function buildOrgReportModel(key, payload) {
+    if (!['am', 'ac'].includes(key) || !payload || !payload.ranking) return null;
+    const ranking = payload.ranking[key] || [];
+    if (!ranking.length) return null;
+    const parents = new Map();
+    (payload.storeRows || []).forEach(row => {
+      const ac = String(row.ac || '').trim();
+      const am = String(row.am || '').trim();
+      if (!ac || !am) return;
+      if (!parents.has(ac)) parents.set(ac, new Set());
+      parents.get(ac).add(am);
+    });
+    const groups = new Map();
+    const amOrder = new Map((payload.ranking.am || []).map((row, i) => [String(row.name), i]));
+    ranking.forEach((row, index) => {
+      const name = String(row.name || '–');
+      const ams = Array.from(parents.get(name.trim()) || []).sort((a, b) => a.localeCompare(b, 'id'));
+      const group = key === 'am' ? 'Area Manager' : (ams.join(' / ') || 'AM belum terpetakan');
+      if (!groups.has(group)) groups.set(group, []);
+      groups.get(group).push({ ...row, name, rank: index + 1 });
+    });
+    return { key, total: ranking.length, groups: Array.from(groups, ([name, rows]) => ({ name, rows })).sort((a, b) =>
+      (amOrder.get(a.name) ?? 999) - (amOrder.get(b.name) ?? 999) || a.name.localeCompare(b.name, 'id')) };
+  }
+
+  function drawOrgReport(key, payload, filterLabel) {
+    const model = buildOrgReportModel(key, payload);
+    if (!model) throw new Error('Tidak ada data rekap untuk filter ini.');
+    const width = 1560, rowHeight = 94, groupHeight = 54, startY = 258;
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = startY + model.groups.length * groupHeight + model.total * rowHeight + 72;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Browser tidak dapat membuat gambar.');
+    const c = { bg:'#0a1426', panel:'#14243b', alt:'#101e34', border:'#294663', white:'#f3f7ff', sub:'#adc0d8', blue:'#83b2ff', green:'#5ce0b1', red:'#ff8e96', yellow:'#f9d47d' };
+    const rect = (x,y,w,h,color) => { ctx.fillStyle=color; ctx.fillRect(x,y,w,h); };
+    const write = (text,x,y,opts={}) => {
+      const str=String(text == null ? '–' : text);
+      let size=opts.size || 22;
+      ctx.textAlign=opts.align || 'left'; ctx.textBaseline='middle';
+      ctx.font=(opts.bold ? '700 ' : '400 ')+size+'px Arial, sans-serif';
+      while (opts.max && ctx.measureText(str).width > opts.max && size>12) {
+        size--;ctx.font=(opts.bold ? '700 ' : '400 ')+size+'px Arial, sans-serif';
+      }
+      ctx.fillStyle=opts.color || c.white;
+      ctx.fillText(str,x,y,opts.max || width);
+    };
+    const pctColor = n => n == null ? c.sub : Number(n)>=100 ? c.green : Number(n)>=80 ? c.yellow : c.red;
+    const gapColor = n => n == null ? c.sub : Number(n)>=0 ? c.green : c.red;
+    rect(0,0,width,canvas.height,c.bg);
+    rect(0,0,width,8,'#4488fa');
+    write('SALES PERFORMANCE DASHBOARD',42,41,{size:24,bold:true,color:c.blue});
+    write(key==='am'?'REKAP AREA MANAGER':'REKAP AREA COORDINATOR',42,89,{size:40,bold:true,max:1080});
+    write(model.total+' '+key.toUpperCase(),1518,89,{size:30,bold:true,color:c.blue,align:'right'});
+    write('Periode: '+(payload.periodLabel || '–')+'   |   MTD: '+(payload.mtdLabel || '–'),42,139,{size:24,color:c.sub,max:1476});
+    write('Filter: '+(filterLabel || 'Semua data'),42,177,{size:22,color:c.sub,max:1476});
+    rect(42,210,1476,48,'#22446c');
+    const heads=[['RANK',66,55,'left'],[key==='am'?'NAMA AM':'NAMA AC',130,320,'left'],['DATA',480,95,'left'],['TARGET',786,205,'right'],['ACTUAL',1022,215,'right'],['ACV',1162,130,'right'],['GAP',1496,310,'right']];
+    heads.forEach(([label,x,max,align])=>write(label,x,234,{size:20,bold:true,align,max}));
+    let y = startY;
+    for (const group of model.groups) {
+      rect(42,y,1476,groupHeight,'#1a3659');
+      write((key==='ac'?'AM: ':'')+group.name.toUpperCase(),62,y+groupHeight/2,{size:24,bold:true,color:c.blue,max:1250});
+      write(group.rows.length+' '+key.toUpperCase(),1496,y+groupHeight/2,{size:22,color:c.sub,align:'right'});
+      y+=groupHeight;
+      group.rows.forEach((r,i)=>{
+        rect(42,y,1476,rowHeight,i%2?c.alt:c.panel);
+        write('#'+r.rank,62,y+rowHeight/2,{size:22,bold:true,color:c.blue,max:61});
+        write(r.name,130,y+rowHeight/2,{size:25,bold:true,max:330});
+        const vals = [
+          ['PERIODE',r.target,r.actual,r.achievement,r.gap],
+          ['MTD',r.mtdTarget,r.actualRunning !== undefined && r.actualRunning !== null ? r.actualRunning : r.mtdActual,r.mtdAchievement,r.mtdGap]
+        ];
+        vals.forEach(([label,t,a,ach,gap],j)=>{
+          const yy=y+25+j*42, size=j?20:23;
+          write(label,480,yy,{size:18,bold:true,color:c.sub,max:96});
+          write(formatCurrency(t),786,yy,{size,align:'right',max:205});
+          write(formatCurrency(a),1022,yy,{size,bold:!j,align:'right',max:215});
+          write(formatPercent(ach),1162,yy,{size,bold:true,align:'right',color:pctColor(ach),max:125});
+          write(formatSignedCurrency(gap),1496,yy,{size,align:'right',color:gapColor(gap),max:306});
+        });
+        rect(42,y+rowHeight-1,1476,1,c.border);
+        y+=rowHeight;
+      });
+    }
+    write('Sumber: Sales Performance • Ranking berdasarkan achievement periode',42,y+34,{size:20,color:c.sub,max:1476});
+    return canvas;
+  }
+
+  function exportOrgImage(key) {
+    const payload = AppState.payload;
+    if (AppState.busy || !payload || !payload.ranking || !['am','ac'].includes(key)) { toast('Tunggu sampai data rekap selesai dimuat.', 'error'); return; }
+    // Reject outdated payload after a filter change without blocking background refreshes.
+    const filters = getCurrentFilters();
+    const shown = payload.filters || {};
+    if (['scope','am','ac','wilayah','store','search'].some(k => (filters[k] || '') !== (shown[k] || '')) ||
+        (!filters.autoFollowLatest && ['startDate','endDate'].some(k => filters[k] && filters[k] !== shown[k]))) {
+      toast('Tunggu sampai filter selesai diperbarui.', 'error'); return;
+    }
+    try {
+      const filterLabel = ($('#activeFilterSummary') || {}).textContent || 'Semua data';
+      const canvas = drawOrgReport(key, payload, filterLabel);
+      const suffix = [key.toUpperCase(),shown.am,shown.ac,shown.endDate || dateStamp()].filter(Boolean).join('-').replace(/[^A-Za-z0-9_-]+/g,'-');
+      downloadDataUrl(canvas.toDataURL('image/png'), 'REKAP-'+suffix+'.png');
+      toast('Gambar rekap '+key.toUpperCase()+' siap dibagikan melalui WhatsApp.');
+    } catch(error) { toast(error && error.message || 'Gagal membuat gambar rekap.', 'error'); }
   }
 
   function exportCurrentPage() { exportImage(false); }
