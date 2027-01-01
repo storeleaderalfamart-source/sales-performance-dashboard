@@ -269,6 +269,7 @@ function salesRunner() {
     AppState.token = null;
     AppState.profile = null;
     AppState.payload = null;
+    Object.values(AppState.charts || {}).forEach(chart => { try { if (chart && typeof chart.destroy === 'function') chart.destroy(); } catch (e) {} });
     AppState.charts = {};
     AppState.autoFollowLatest = true;
     AppState.missingEodRequestSequence++;
@@ -1247,6 +1248,7 @@ function salesRunner() {
     const canvas = $('#' + canvasId);
     if (!canvas) return;
     const existing = AppState.charts[key];
+    if (!existing && window.Chart && typeof Chart.getChart === 'function') { const staleChart = Chart.getChart(canvas); if (staleChart) staleChart.destroy(); }
     if (existing) {
       existing.data.labels = config.data.labels;
       existing.data.datasets = config.data.datasets;
