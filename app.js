@@ -1142,10 +1142,10 @@ function salesRunner() {
   }
 
   function renderKpis(selected, mtd, monthlyTargetTotal) {
-    const actualTotalSales = Number(selected.actual || 0);
+    const actualTotalSales = selected.actual == null ? null : Number(selected.actual);
     const totalTarget = monthlyTargetTotal === null || monthlyTargetTotal === undefined ? null : Number(monthlyTargetTotal);
-    const acvToTotalSales = totalTarget > 0 ? (actualTotalSales / totalTarget) * 100 : null;
-    const gapToTotalTarget = totalTarget === null ? null : actualTotalSales - totalTarget;
+    const acvToTotalSales = totalTarget > 0 && actualTotalSales !== null ? (actualTotalSales / totalTarget) * 100 : null;
+    const gapToTotalTarget = totalTarget === null || actualTotalSales === null ? null : actualTotalSales - totalTarget;
     const values = {
       selectedTarget: formatCurrency(selected.target), selectedActual: formatCurrency(selected.actual),
       selectedAchievement: formatPercent(selected.achievement), selectedGap: formatSignedCurrency(selected.gap),
@@ -1189,8 +1189,8 @@ function salesRunner() {
     if (!payload || !window.Chart) return;
     page = page || AppState.page;
     const labels = (payload.trend || []).map(item => formatShortDate(item.date));
-    const actual = (payload.trend || []).map(item => Number(item.actual || 0));
-    const target = (payload.trend || []).map(item => Number(item.target || 0));
+    const actual = (payload.trend || []).map(item => item.actual == null ? null : Number(item.actual));
+    const target = (payload.trend || []).map(item => item.target == null ? null : Number(item.target));
     const light = document.body.classList.contains('light-theme');
     const tickColor = light ? '#62789c' : '#8398ba';
     const gridColor = light ? 'rgba(77,105,156,.12)' : 'rgba(139,169,225,.10)';
@@ -1213,12 +1213,12 @@ function salesRunner() {
         { label: 'Target', data: target, borderColor: '#28b99f', backgroundColor: 'rgba(40,185,159,.05)', fill: false, tension: .28, borderWidth: 2, borderDash: [5, 4], pointRadius: 2, pointBackgroundColor: '#51d6bc' }
       ] }, options: common
     };
-    const totalTarget = Number(payload.summary && payload.summary.selected && payload.summary.selected.target || 0);
-    const totalActual = Number(payload.summary && payload.summary.selected && payload.summary.selected.actual || 0);
+    const totalTarget = payload.summary?.selected?.target ?? null;
+    const totalActual = payload.summary?.selected?.actual ?? null;
     const barConfig = {
       type: 'bar', data: { labels: ['Selected Period', 'MTD'], datasets: [
-        { label: 'Target', data: [totalTarget, Number(payload.summary.mtd && payload.summary.mtd.target || 0)], backgroundColor: ['rgba(91,137,220,.78)', 'rgba(91,137,220,.58)'], borderColor: '#6d9df2', borderWidth: 1, borderRadius: 7, borderSkipped: false },
-        { label: 'Actual', data: [totalActual, Number(payload.summary.mtd && payload.summary.mtd.actual || 0)], backgroundColor: ['rgba(38,184,158,.82)', 'rgba(38,184,158,.62)'], borderColor: '#42d2b7', borderWidth: 1, borderRadius: 7, borderSkipped: false }
+        { label: 'Target', data: [totalTarget, payload.summary?.mtd?.target ?? null], backgroundColor: ['rgba(91,137,220,.78)', 'rgba(91,137,220,.58)'], borderColor: '#6d9df2', borderWidth: 1, borderRadius: 7, borderSkipped: false },
+        { label: 'Actual', data: [totalActual, payload.summary?.mtd?.actual ?? null], backgroundColor: ['rgba(38,184,158,.82)', 'rgba(38,184,158,.62)'], borderColor: '#42d2b7', borderWidth: 1, borderRadius: 7, borderSkipped: false }
       ] }, options: Object.assign({}, common, { scales: Object.assign({}, common.scales, { x: Object.assign({}, common.scales.x, { grid: { display: false } }) }) })
     };
 
@@ -1425,7 +1425,7 @@ function salesRunner() {
     const monthlyGap = store.monthlyGap !== undefined ? store.monthlyGap : (monthlyTarget !== null && actualRunning !== null ? Number(actualRunning) - monthlyTarget : null);
     const monthlyAchievement = store.monthlyAchievement !== undefined ? store.monthlyAchievement : (monthlyTarget > 0 && actualRunning !== null ? Number(actualRunning) / monthlyTarget * 100 : null);
     const summaryCards = [
-      ['Target Bulanan', formatCurrency(monthlyTarget), 'Target penuh 1–31 Desember 2026'],
+      ['Target Bulanan', formatCurrency(monthlyTarget), 'Target penuh ' + (data.targetMonthRangeLabel || data.targetMonthLabel || 'periode aktif')],
       ['Actual Berjalan', formatCurrency(actualRunning), 'Akumulasi NET_SLS sampai cut-off data'],
       ['Gap Bulanan', formatSignedCurrency(monthlyGap), 'Actual berjalan dikurangi target bulanan'],
       ['Achievement Bulanan', formatPercent(monthlyAchievement), 'Actual berjalan dibanding target satu bulan']
@@ -1518,11 +1518,11 @@ function salesRunner() {
     const mobile = isMobileLayout();
     const columns = [
       ['Tanggal', row => formatDate(row.date)], ['Target', row => formatCurrency(row.target)],
-      ['Actual', row => formatCurrency(row.actual)], ['Gap', row => signedCurrencyCell((row.actual || 0) - (row.target || 0))],
-      ['Achievement', row => achievementBadge(row.target > 0 ? row.actual / row.target * 100 : null)]
+      ['Actual', row => formatCurrency(row.actual)], ['Gap', row => signedCurrencyCell(row.actual == null || row.target == null ? null : row.actual - row.target)],
+      ['Achievement', row => achievementBadge(row.target > 0 && row.actual != null ? row.actual / row.target * 100 : null)]
     ];
     $('#trendTable').innerHTML = mobile ? '' : buildTable(columns, rows);
-    $('#trendCards').innerHTML = mobile ? (rows.map(row => '<article class="mobile-record-card"><div class="mobile-record-head"><div><strong>' + formatDate(row.date) + '</strong><small>Pergerakan penjualan harian</small></div>' + achievementBadge(row.target > 0 ? row.actual / row.target * 100 : null) + '</div><div class="mobile-record-metrics"><div class="mobile-record-metric"><span>Target</span><strong>' + formatCurrency(row.target) + '</strong></div><div class="mobile-record-metric"><span>Actual</span><strong>' + formatCurrency(row.actual) + '</strong></div><div class="mobile-record-metric"><span>Gap</span><strong>' + formatSignedCurrency((row.actual || 0) - (row.target || 0)) + '</strong></div></div></article>').join('') || '<p class="empty-inline">Belum ada data tren.</p>') : '';
+    $('#trendCards').innerHTML = mobile ? (rows.map(row => '<article class="mobile-record-card"><div class="mobile-record-head"><div><strong>' + formatDate(row.date) + '</strong><small>Pergerakan penjualan harian</small></div>' + achievementBadge(row.target > 0 && row.actual != null ? row.actual / row.target * 100 : null) + '</div><div class="mobile-record-metrics"><div class="mobile-record-metric"><span>Target</span><strong>' + formatCurrency(row.target) + '</strong></div><div class="mobile-record-metric"><span>Actual</span><strong>' + formatCurrency(row.actual) + '</strong></div><div class="mobile-record-metric"><span>Gap</span><strong>' + formatSignedCurrency(row.actual == null || row.target == null ? null : row.actual - row.target) + '</strong></div></div></article>').join('') || '<p class="empty-inline">Belum ada data tren.</p>') : '';
   }
 
   function renderAdminDataQuality(quality) {
@@ -1535,6 +1535,7 @@ function salesRunner() {
       showSourceNotice(quality.mtdCoverageMessage || 'Cakupan aktual MTD belum lengkap. Periksa data PERTANGGAL dan kolom ACTUAL_MTD pada PERIODE.');
       return;
     }
+    if (quality.targetCoverageWarning) { showSourceNotice(quality.targetCoverageMessage || 'Target harian belum lengkap.'); return; }
     if (quality.targetMtdReference && quality.targetMtdReference.variance !== null && Math.abs(quality.targetMtdReference.variance) > 0) {
       showSourceNotice('Target MTD hasil hitung dashboard berbeda dari Budget MTD pada PERSTORE RETAIL ALL sebesar ' + formatCurrency(quality.targetMtdReference.variance) + '. Periksa kontribusi target dan tanggal acuan.');
       return;
