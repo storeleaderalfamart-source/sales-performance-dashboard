@@ -835,9 +835,9 @@ body.light-theme .database-sheet-item { background: rgba(255,255,255,.5); }
         <!-- OVERVIEW -->
         <section id="page-overview" class="page active-page">
           <div class="page-heading"><div><span class="section-kicker">BUSINESS OVERVIEW</span><h1>Sales Performance</h1><p>Ringkasan performa penjualan berdasarkan filter yang aktif.</p></div><div class="page-heading-meta"><span class="freshness-label"><i class="bi bi-arrow-repeat"></i> Terakhir dibaca <strong id="lastUpdated">Belum tersedia</strong></span><button class="secondary-3d compact-action" data-export-current type="button"><i class="bi bi-download"></i> Ekspor tampilan</button></div></div>
-          <div class="period-block-title mtd-title" style="margin-top:18px"><div><span class="period-marker mtd-marker"></span><div><h3>Target Total Sales</h3><p><strong id="selectedPeriodLabel">Periode pilihan</strong> · Actual penjualan pada periode pilihan dibandingkan dengan target penuh 1–31 Desember 2026.</p></div></div><span class="period-chip mtd-chip">FULL MONTH TARGET</span></div>
+          <div class="period-block-title mtd-title" style="margin-top:18px"><div><span class="period-marker mtd-marker"></span><div><h3>Target Total Sales</h3><p><strong id="selectedPeriodLabel">Periode pilihan</strong> · Actual penjualan pada periode pilihan dibandingkan dengan target penuh bulan yang dipilih.</p></div></div><span class="period-chip mtd-chip">FULL MONTH TARGET</span></div>
           <div class="comparison-grid total-sales-comparison" id="totalSalesComparisonPanel">
-            <article class="panel-card surface-3d comparison-card"><span class="section-kicker">FULL MONTH PLAN</span><h3>Target Total</h3><strong data-kpi="totalTargetComparison">Rp 0</strong><small>Akumulasi target 1–31 Desember untuk toko yang lolos filter.</small></article>
+            <article class="panel-card surface-3d comparison-card"><span class="section-kicker">FULL MONTH PLAN</span><h3>Target Total</h3><strong data-kpi="totalTargetComparison">Rp 0</strong><small>Akumulasi target sebulan penuh untuk toko yang lolos filter.</small></article>
             <article class="panel-card surface-3d comparison-card"><span class="section-kicker">ACV TO TOTAL SALES</span><h3>ACV to Total Sales</h3><strong data-kpi="acvToTotalSales">0%</strong><small>Actual Total Sales ÷ Target Total × 100%.</small></article>
             <article class="panel-card surface-3d comparison-card"><span class="section-kicker">GAP TO FULL MONTH TARGET</span><h3>Gap to Target Total</h3><strong data-kpi="gapToTotalTarget">Rp 0</strong><small>Actual Total Sales − Target Total. Nilai negatif menunjukkan kekurangan terhadap target bulanan.</small></article>
           </div>
@@ -963,7 +963,7 @@ body.light-theme .database-sheet-item { background: rgba(255,255,255,.5); }
                 <div class="form-section-title">SUMBER TARGET</div>
                 <div class="filter-field full-field source-sheet-field">
                   <label for="targetSpreadsheetId">URL atau ID Google Sheets target</label>
-                  <input id="targetSpreadsheetId" type="text" placeholder="URL spreadsheet TARGET SALES DESEMBER 2026 OPR" autocomplete="off">
+                  <input id="targetSpreadsheetId" type="text" placeholder="URL spreadsheet target sales bulan aktif" autocomplete="off">
                   <div class="source-sheet-actions">
                     <small id="targetSpreadsheetLinkHint" class="source-link-hint">Masukkan URL atau ID spreadsheet target.</small>
                     <a id="openTargetSpreadsheetButton" class="secondary-3d source-open-button" href="#" target="_blank" rel="noopener" hidden><i class="bi bi-box-arrow-up-right"></i> Buka Spreadsheet Target</a>
@@ -972,7 +972,7 @@ body.light-theme .database-sheet-item { background: rgba(255,255,255,.5); }
                 <div class="form-two-col"><div class="filter-field"><label for="sheetTarget">Sheet target toko</label><input id="sheetTarget" type="text" value="PERSTORE RETAIL ALL"></div><div class="filter-field"><label for="sheetResume">Sheet rekap</label><input id="sheetResume" type="text" value="RESUME RETAIL ALL"></div></div>
                 <div class="form-section-title">DASAR PERHITUNGAN</div>
                 <div class="form-two-col"><div class="filter-field"><label for="actualBasis">Dasar actual vs target</label><select id="actualBasis"><option value="NET_SLS">NET_SLS saja</option><option value="NET_SLS_PLUS_VOUCHER">NET_SLS + voucher</option></select></div><div class="filter-field"><label for="voucherColumn">Kolom sumber voucher</label><input id="voucherColumn" type="text" value="RP_VOUCHER"></div></div>
-                <div class="filter-field"><label for="targetMonth">Bulan target (YYYY-MM)</label><input id="targetMonth" type="month" value="2026-12"></div>
+                <div class="filter-field"><label for="targetMonth">Bulan target (YYYY-MM)</label><input id="targetMonth" type="month"></div>
                 <div class="form-section-title">INDIKATOR WARNA</div>
                 <div class="form-two-col"><div class="filter-field"><label for="thresholdRed">Batas merah di bawah (%)</label><input id="thresholdRed" type="number" min="0" max="200" value="80"></div><div class="filter-field"><label for="thresholdYellow">Batas kuning sampai (%)</label><input id="thresholdYellow" type="number" min="0" max="200" value="100"></div></div>
                 <div class="form-actions"><button class="secondary-3d" type="button" id="checkConnectionButton"><i class="bi bi-plug"></i> Periksa koneksi</button><button class="primary-3d" type="submit"><i class="bi bi-save2"></i> Simpan pengaturan</button></div>
