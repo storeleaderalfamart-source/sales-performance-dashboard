@@ -111,7 +111,7 @@ function salesRunner() {
     document.addEventListener('keydown', event => {
       if (event.key === 'Escape') closeStoreDetail();
     });
-    $('#refreshButton').addEventListener('click', () => refreshData(false));
+    $('#refreshButton').addEventListener('click', () => refreshData(false, true));
     $('#themeToggle').addEventListener('click', toggleTheme);
     $('#loginThemeToggle').addEventListener('click', toggleLoginTheme);
     $('#sourceSettingsForm').addEventListener('submit', saveSettings);
@@ -174,6 +174,7 @@ function salesRunner() {
       return;
     }
 
+    const loginStartedAt = perfNow();
     setBusy(true, 'Memverifikasi nama pengguna...');
     salesRunner()
       .withSuccessHandler(response => {
@@ -185,7 +186,8 @@ function salesRunner() {
         }
         AppState.token = response.data.token;
         const profile = { name: response.data.name, role: response.data.role };
-        enterApp(profile, false);
+        enterApp(profile, false, response.data.initialDashboard || null);
+        if (response.data.initialDashboard) console.info('[SPD_PERF_LOGIN] ' + JSON.stringify({totalMs: Math.round(perfNow()-loginStartedAt), server: response.data.initialDashboard.performance || {}}));
       })
       .withFailureHandler(error => {
         setBusy(false);
@@ -196,7 +198,7 @@ function salesRunner() {
       .doLogin(name);
   }
 
-  function enterApp(profile, isDemo) {
+  function enterApp(profile, isDemo, initialDashboard) {
     AppState.profile = profile;
     AppState.demoMode = Boolean(isDemo);
     AppState.autoFollowLatest = true;
@@ -226,7 +228,16 @@ function salesRunner() {
       return;
     }
     navigateTo('overview');
-    refreshData();
+    if (initialDashboard && initialDashboard.summary && initialDashboard.options) {
+      AppState.lastRefreshAt = Date.now();
+      AppState.payload = initialDashboard;
+      AppState.filters = Object.assign({}, initialDashboard.filters || {}, {autoFollowLatest:true});
+      hideSourceNotice();
+      populateFilters(initialDashboard.options);
+      setFilterInputs(AppState.filters);
+      renderAll(initialDashboard);
+      setAutoFilterStatus('active');
+    } else refreshData();
   }
 
   function handleLogout() {
@@ -523,7 +534,7 @@ function salesRunner() {
     }
   }
 
-  function refreshData(silent) {
+  function refreshData(silent, forceRefresh) {
     silent = Boolean(silent);
     const clientRequestStartedAt = perfNow();
     const requestedFilters = getCurrentFilters();
@@ -593,12 +604,12 @@ function salesRunner() {
         renderAll(response.data);
         const renderMs = perfNow() - renderStartedAt;
         if (window.console && console.info) {
-          console.info('[SPD_PERF_CLIENT]', {
+          console.info('[SPD_PERF_CLIENT] ' + JSON.stringify({
             roundTripMs: Math.round(responseReceivedAt - clientRequestStartedAt),
             renderMs: Math.round(renderMs),
             totalMs: Math.round(perfNow() - clientRequestStartedAt),
             server: response.data.performance || {}
-          });
+          }));
         }
         setAutoFilterStatus('active');
         if (AppState.page === 'missing-eod') loadMissingEod(true);
@@ -614,7 +625,7 @@ function salesRunner() {
       .getDashboardData(
         AppState.token,
         requestedFilters,
-        !silent || requestedFilters.autoFollowLatest === true
+        forceRefresh === true
       );
   }
 
